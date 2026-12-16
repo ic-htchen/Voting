@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>投票匭</title>
+<style>
+:root{color-scheme:light;--bg:#e9efec;--card:#fbfdfc;--ink:#15332f;--line:#b9cbc5;--stamp:#c22f2a;--bar:#cfe2da}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0f1f1d;--card:#182d2a;--ink:#e5f0ec;--line:#35524c;--stamp:#ff756b;--bar:#28473f}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,"PingFang TC","Microsoft JhengHei",sans-serif}
+main{max-width:640px;margin:auto;padding:24px 16px 64px}h1,h2,h3{font-family:"Songti TC",serif;margin:8px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin:14px 0}
+input,textarea{width:100%;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:9px;margin-bottom:10px}
+button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:8px 12px;cursor:pointer}
+button.main{background:var(--ink);color:var(--card)}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row input{flex:1;width:auto;min-width:70px}
+.item{display:block;width:100%;text-align:left;margin-bottom:8px}.msg{color:var(--stamp);min-height:1.6em}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--w,68px),1fr));gap:8px;margin:12px 0}
+#grid button{min-height:56px;overflow-wrap:anywhere}#grid button[aria-pressed=true]{border:3px solid var(--stamp);color:var(--stamp);font-weight:700}
+.res{display:flex;justify-content:space-between;padding:4px 8px;margin-bottom:4px;background:linear-gradient(90deg,var(--bar) var(--p),transparent var(--p))}
+#qr{background:#fff;padding:12px;width:max-content;margin:8px 0}
+</style>
+</head>
+<body>
+<main>
+<h1>投票匭</h1>
+<p id="status" class="msg">載入中…</p>
+
+<section id="home" hidden>
+  <div id="list"></div>
+  <form id="new" class="card" hidden>
+    <h2>建立投票</h2>
+    <input id="title" placeholder="投票名稱" maxlength="60" required>
+    <input id="pw" placeholder="進入密碼（建議 6 碼以上）" minlength="4" required autocomplete="off">
+    <label>每人最多可選幾項<input id="max" type="number" min="1" max="500" value="1"></label>
+    <div class="row">數字<input id="from" type="number" placeholder="從" value="1">到<input id="to" type="number" placeholder="到" value="200"><button type="button" id="gen">產生</button></div>
+    <textarea id="text" rows="6" placeholder="選項，一行一個（可自行輸入或貼上）"></textarea>
+    <button class="main">建立投票</button><p class="msg" id="nmsg"></p>
+  </form>
+  <input id="apw" type="password" placeholder="管理密碼"><button id="login">管理者登入</button>
+</section>
+
+<section id="poll" hidden>
+  <a href="./" id="back">回列表</a>
+  <h2 id="ptitle"></h2>
+  <div id="adm" class="card" hidden>
+    <div id="qr"></div><p id="link" style="overflow-wrap:anywhere"></p>
+    <div class="row"><button id="toggle"></button><button id="csv">下載 CSV</button></div>
+  </div>
+  <form id="gate" class="card">
+    <input id="gpw" type="password" placeholder="請輸入密碼" required>
+    <button class="main">進入投票</button>
+  </form>
+  <div id="ballot" hidden>
+    <input id="name" placeholder="你是誰？請填姓名（必填）" maxlength="30">
+    <p id="hint"></p><div id="grid"></div>
+    <button class="main" id="send">送出投票</button>
+  </div>
+  <p class="msg" id="msg" role="status"></p>
+  <div id="stats" class="card" hidden>
+    <h3 id="total"></h3><ul id="analysis"></ul><div id="results"></div>
+    <div id="who" hidden><h3>投票名單</h3><ul id="names"></ul></div>
+  </div>
+</section>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {getAuth,onAuthStateChanged,signInAnonymously} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {getFirestore,doc,collection,getDoc,getDocs,setDoc,deleteDoc,onSnapshot,writeBatch,query,orderBy,deleteField} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+// ↓↓↓ 貼上 Firebase 主控台給你的設定
+const firebaseConfig = {
+  apiKey: "AIzaSyB_wrUcbGAPNVkfAQZDX6CmKyGUijlCDws",
+  authDomain: "voting-ded74.firebaseapp.com",
+  projectId: "voting-ded74",
+  storageBucket: "voting-ded74.firebasestorage.app",
+  messagingSenderId: "155268463612",
+  appId: "1:155268463612:web:71b88342065ce340d09079"
+};
+
+const $=id=>document.getElementById(id);
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e};
+const pid=new URLSearchParams(location.search).get('p');
+let db,auth,admin=false,poll,box,key,votes=[],pick=new Set(),subs=[];
+
+async function hash(s){const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s));return[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('')}
+const fail=e=>{console.error(e);$('status').textContent='讀取或寫入失敗，請檢查網路與 Firebase 設定。'};
+
+function count(){
+  const n=box.options.map(()=>0);
+  votes.forEach(v=>v.c.forEach(i=>{if(n[i]!==undefined)n[i]++}));
+  return{n,people:votes.length};
+}
+function stats({n,people}){
+  $('stats').hidden=false;
+  $('total').textContent=`統計分析（${people} 人投票）`;
+  const rank=n.map((c,i)=>[box.options[i],c]).sort((a,b)=>b[1]-a[1]),sum=n.reduce((a,b)=>a+b,0),lines=[];
+  if(people){
+    const top=rank.filter(r=>r[1]===rank[0][1]);
+    lines.push(top.length>1?`${top.length} 項並列第一，各 ${top[0][1]} 票：${top.slice(0,8).map(r=>r[0]).join('、')}`:`第一名「${rank[0][0]}」${rank[0][1]} 票，領先第二名 ${rank[0][1]-rank[1][1]} 票`);
+    lines.push(`共 ${sum} 票，平均每人選 ${(sum/people).toFixed(1)} 項`);
+    lines.push(`前三名合計占 ${Math.round((rank[0][1]+rank[1][1]+(rank[2]?.[1]||0))/sum*100)}%`);
+    lines.push(`${rank.filter(r=>!r[1]).length} 個選項沒有得票`);
+    if(people<10)lines.push('人數少於 10 人，排名容易因一兩票改變');
+  }else lines.push('還沒有人投票');
+  $('analysis').replaceChildren(...lines.map(t=>el('li',t)));
+  $('results').replaceChildren(...rank.filter(r=>r[1]).map(([o,c])=>{
+    const d=el('div',null,'res');d.style.setProperty('--p',c/rank[0][1]*100+'%');d.append(el('span',o),el('span',`${c} 票（${Math.round(c/people*100)}%）`));return d}));
+  $('who').hidden=!admin;
+  if(admin)$('names').replaceChildren(...votes.map(v=>el('li',v.name+'：'+v.c.map(i=>box.options[i]).join('、'))));
+}
+function render(){
+  if(!box||!poll)return;
+  $('gate').hidden=true;
+  $('ballot').hidden=!poll.open;
+  if(admin)stats(count());
+  else if(!poll.open&&box.result){stats(box.result)}
+  else $('stats').hidden=true;
+  if(!poll.open)$('msg').textContent=box.result?'投票已截止':'投票已截止，結果整理中';
+}
+async function enter(k){
+  const first=await getDoc(doc(db,'boxes',k));
+  if(!first.exists())return false;
+  key=k;box=first.data();
+  const long=box.options.some(o=>o.length>5);$('grid').style.setProperty('--w',long?'140px':'68px');
+  $('hint').textContent=`最多可選 ${box.max} 項，截止前可修改。`;
+  const mine=(await getDoc(doc(db,'boxes',k,'votes',auth.currentUser.uid))).data();
+  if(mine){pick=new Set(mine.c);$('name').value=mine.name;$('msg').textContent='你已投過票，再送出會覆蓋原本的選擇'}
+  $('grid').replaceChildren(...box.options.map((o,i)=>{
+    const b=el('button',o);b.type='button';b.setAttribute('aria-pressed',pick.has(i));
+    b.onclick=()=>{
+      if(pick.has(i))pick.delete(i);
+      else{if(box.max===1)pick.clear();if(pick.size>=box.max){$('msg').textContent=`最多只能選 ${box.max} 項`;return}pick.add(i)}
+      [...$('grid').children].forEach((x,j)=>x.setAttribute('aria-pressed',pick.has(j)));
+    };return b}));
+  subs.push(onSnapshot(doc(db,'boxes',k),s=>{box=s.data();render()},fail));
+  if(admin)subs.push(onSnapshot(collection(db,'boxes',k,'votes'),s=>{votes=s.docs.map(d=>d.data());render()},fail));
+  render();return true;
+}
+async function start(){
+  $('status').textContent='';
+  $('login').textContent=admin?'登出管理者':'管理者登入';$('apw').hidden=admin;
+  if(!pid){
+    $('home').hidden=false;$('new').hidden=!admin;
+    subs.push(onSnapshot(query(collection(db,'polls'),orderBy('at','desc')),s=>{
+      $('list').replaceChildren(...s.docs.map(d=>{const p=d.data(),a=el('button',`${p.title}（${p.open?'投票中':'已截止'}）`,'item');a.onclick=()=>location.search='?p='+d.id;return a}));
+    },fail));
+    return;
+  }
+  $('poll').hidden=false;$('back').hidden=!admin;
+  subs.push(onSnapshot(doc(db,'polls',pid),s=>{
+    poll=s.data();
+    if(!poll){$('status').textContent='找不到這個投票';return}
+    $('ptitle').textContent=poll.title;$('toggle').textContent=poll.open?'截止並公布結果':'重新開放投票';render();
+  },fail));
+  if(admin){
+    $('adm').hidden=false;$('link').textContent=location.href;
+    $('qr').replaceChildren();new QRCode($('qr'),{text:location.href,width:200,height:200});
+    const k=(await getDoc(doc(db,'admin',pid))).data()?.key;if(k)await enter(k);
+  }
+}
+
+$('gate').onsubmit=async e=>{
+  e.preventDefault();$('msg').textContent='';
+  try{if(!await enter(await hash(pid+'|'+$('gpw').value)))$('msg').textContent='密碼不正確'}catch(x){fail(x)}
+};
+$('send').onclick=async()=>{
+  const name=$('name').value.trim();
+  if(!name||!pick.size){$('msg').textContent='請填姓名並至少選一項';return}
+  try{await setDoc(doc(db,'boxes',key,'votes',auth.currentUser.uid),{c:[...pick],name});$('msg').textContent='已送出投票'}
+  catch(x){$('msg').textContent='送出失敗，投票可能已截止'}
+};
+$('gen').onclick=()=>{
+  const a=+$('from').value,b=+$('to').value;
+  if(!(b>=a)||b-a>=500){$('nmsg').textContent='範圍錯誤（一次最多 500 個）';return}
+  $('text').value=Array.from({length:b-a+1},(_,i)=>a+i).join('\n');
+};
+$('new').onsubmit=async e=>{
+  e.preventDefault();
+  const options=[...new Set($('text').value.split('\n').map(s=>s.trim()).filter(Boolean))];
+  if(options.length<2||options.length>500){$('nmsg').textContent='選項需要 2 到 500 個';return}
+  const id=doc(collection(db,'polls')).id,k=await hash(id+'|'+$('pw').value),w=writeBatch(db);
+  w.set(doc(db,'polls',id),{title:$('title').value.trim(),open:true,at:Date.now()});
+  w.set(doc(db,'boxes',k),{pid:id,options,max:Math.max(1,+$('max').value||1)});
+  w.set(doc(db,'admin',id),{key:k});
+  try{await w.commit();location.search='?p='+id}catch(x){$('nmsg').textContent='建立失敗，請登出後重新輸入管理密碼'}
+};
+$('toggle').onclick=async()=>{
+  try{
+    const closing=poll.open,w=writeBatch(db);
+    w.update(doc(db,'polls',pid),{open:!closing});
+    if(closing){
+      await w.commit();   // 先停止收票，再計算結果
+      votes=(await getDocs(collection(db,'boxes',key,'votes'))).docs.map(d=>d.data());
+      await setDoc(doc(db,'boxes',key),{result:count()},{merge:true});
+    }else{w.update(doc(db,'boxes',key),{result:deleteField()});await w.commit()}
+  }catch(x){fail(x)}
+};
+$('csv').onclick=()=>{
+  const q=v=>'"'+String(v).replace(/^[=+\-@]/,"'$&").replace(/"/g,'""')+'"';
+  const {n,people}=count();
+  const rows=[['選項','票數','得票率'],...box.options.map((o,i)=>[o,n[i],people?(n[i]/people*100).toFixed(1)+'%':'0%']),[],['姓名','所選項目'],...votes.map(v=>[v.name,v.c.map(i=>box.options[i]).join('、')])];
+  const a=el('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+rows.map(r=>r.map(q).join(',')).join('\r\n')],{type:'text/csv'}));a.download='投票結果.csv';a.click();
+};
+$('login').onclick=async()=>{
+  const me=doc(db,'admins',auth.currentUser.uid);
+  try{if(admin)await deleteDoc(me);else await setDoc(me,{pw:$('apw').value});location.reload()}
+  catch(x){$('status').textContent='管理密碼不正確'}
+};
+
+if(!firebaseConfig.apiKey)$('status').textContent='尚未設定 Firebase：請在 index.html 填入 firebaseConfig。';
+else{
+  const app=initializeApp(firebaseConfig);auth=getAuth(app);db=getFirestore(app);
+  let started=false;
+  onAuthStateChanged(auth,u=>{
+    if(!u){if(!started)signInAnonymously(auth).catch(fail);return}
+    if(started)return;started=true;
+    getDoc(doc(db,'admins',u.uid)).then(d=>{admin=d.exists();return start()}).catch(fail);
+  });
+}
+</script>
+</body>
+</html>
