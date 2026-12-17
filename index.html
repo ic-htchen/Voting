@@ -18,6 +18,7 @@ button.main{background:var(--ink);color:var(--card)}
 .item{display:block;width:100%;text-align:left;margin-bottom:8px}.msg{color:var(--stamp);min-height:1.6em}
 #grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(var(--w,68px),1fr));gap:8px;margin:12px 0}
 #grid button{min-height:56px;overflow-wrap:anywhere}#grid button[aria-pressed=true]{border:3px solid var(--stamp);color:var(--stamp);font-weight:700}
+:disabled{opacity:.45;cursor:default!important}
 .res{display:flex;justify-content:space-between;padding:4px 8px;margin-bottom:4px;background:linear-gradient(90deg,var(--bar) var(--p),transparent var(--p))}
 #qr{background:#fff;padding:12px;width:max-content;margin:8px 0}
 </style>
@@ -125,11 +126,12 @@ function stats({n,people}){
 function render(){
   if(!box||!poll)return;
   $('gate').hidden=true;
-  $('ballot').hidden=!poll.open;
+  $('ballot').hidden=false;
+  $('ballot').querySelectorAll('button,input').forEach(x=>x.disabled=!poll.open);
   if(admin)stats(count());
   else if(!poll.open&&box.result){stats(box.result)}
   else $('stats').hidden=true;
-  if(!poll.open)$('msg').textContent=box.result?'投票已截止':'投票已截止，結果整理中';
+  if(!poll.open)$('msg').textContent='投票已截止，無法再修改或送出'+(box.result?'':'（結果整理中）');
 }
 async function enter(k){
   const first=await getDoc(doc(db,'boxes',k));
@@ -140,7 +142,7 @@ async function enter(k){
   const mine=(await getDoc(doc(db,'boxes',k,'votes',auth.currentUser.uid))).data();
   if(mine){pick=new Set(mine.c);$('name').value=mine.name;$('msg').textContent='你已投過票，再送出會覆蓋原本的選擇'}
   let d=null;try{d=JSON.parse(localStorage.getItem(dkey()))}catch(e){}
-  if(d){pick=new Set(d.c.filter(i=>i<box.options.length));$('name').value=d.name;$('msg').textContent='已載入暫存內容，記得按「送出投票」'}
+  if(d&&poll?.open!==false){pick=new Set(d.c.filter(i=>i<box.options.length));$('name').value=d.name;$('msg').textContent='已載入暫存內容，記得按「送出投票」'}
   $('grid').replaceChildren(...box.options.map((o,i)=>{
     const b=el('button',o);b.type='button';b.setAttribute('aria-pressed',pick.has(i));
     b.onclick=()=>{
@@ -180,6 +182,7 @@ $('gate').onsubmit=async e=>{
   try{if(!await enter(await hash(pid+'|'+$('gpw').value)))$('msg').textContent='密碼不正確'}catch(x){fail(x)}
 };
 $('send').onclick=async()=>{
+  if(!poll.open){render();return}
   const name=$('name').value.trim();
   if(!name||!pick.size){$('msg').textContent='請填姓名並至少選一項';return}
   try{await setDoc(doc(db,'boxes',key,'votes',auth.currentUser.uid),{c:[...pick],name});drop();$('msg').textContent='已送出投票'}
